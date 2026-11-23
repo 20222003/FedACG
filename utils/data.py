@@ -34,8 +34,9 @@ class DatasetSplit(torch.utils.data.Dataset):
         self.dataset = dataset
         self.idxs = [int(i) for i in idxs]
         self.class_dict = {}
+        targets = getattr(self.dataset, 'targets', None)  # [colab-kit] 라벨만 읽어 변환 비용 절약
         for idx in self.idxs:
-            _, label = self.dataset[idx]
+            label = targets[idx] if targets is not None else self.dataset[idx][1]
             if torch.is_tensor(label):
                 label = str(label.item())
             else:
@@ -81,8 +82,9 @@ class DatasetSplitSubset(DatasetSplit):
         self.class_dict = {}
         self.indices = []
 
+        targets = getattr(self.dataset, 'targets', None)  # [colab-kit] 라벨만 읽어 변환 비용 절약
         for idx in idxs:
-            _, label = self.dataset[int(idx)]
+            label = targets[int(idx)] if targets is not None else self.dataset[int(idx)][1]
             if torch.is_tensor(label):
                 label = str(label.item())
             else:

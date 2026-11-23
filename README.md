@@ -1,167 +1,130 @@
+# FedACG 재현과 FedAvg 비교 실험
 
-# Communication-Efficient Federated Learning with Accelerated Client Gradient
+**사물인터넷 Project 2** · 한밭대학교 · 오전반 7조 *피도 안 마른* (이풍은 · 유정현 · 이시연)
 
+이 저장소는 CVPR 2024 논문 **FedACG**의 공식 코드([geehokim/FedACG](https://github.com/geehokim/FedACG), commit `62b6e95`)를 fork해서, 무료 Google Colab에서 돌아가도록 고치고 FedAvg와 4가지 설정에서 비교한 기록입니다. 원본 README는 [README_original.md](README_original.md)에 그대로 남겨 두었습니다.
 
-<p align="center">
-    <a href="https://cvpr.thecvf.com/virtual/2024/poster/31583"><img src="https://img.shields.io/badge/-CVPR%202024-4D6B54"></a>
-    <a href="https://arxiv.org/abs/2201.03172"><img src="https://img.shields.io/badge/arXiv-2201.03172-b31c1c"></a>
-    <a href="http://cvlab.snu.ac.kr/research/FedACG/"><img src="https://img.shields.io/badge/Project-Website-blue"></a>
+| 구분 | 논문 |
+|---|---|
+| 구현체 논문 | Kim, Kim, Han. *Communication-Efficient Federated Learning with Accelerated Client Gradient.* CVPR 2024. [arXiv:2201.03172](https://arxiv.org/abs/2201.03172) |
+| 서베이 논문 | Chen et al. *When Federated Learning Meets Privacy-Preserving Computation.* ACM Computing Surveys 56(12), 2024. [doi:10.1145/3679013](https://doi.org/10.1145/3679013) |
 
-[//]: # (  <a href="https://github.com/CVMI-Lab/SlotCon/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg"></a>)
-</p>
-<p align="center">
-	Official pytorch implementation of Communication-Efficient Federated Learning <br>with Accelerated Client Gradient (CVPR 2024)<br>
-  By
-  <a href="https://geehokim.github.io./">Geeho Kim</a>*, 
-  <a href="https://jinkyu032.vercel.app/">Jinkyu Kim</a>*, and 
-  <a href="https://cv.snu.ac.kr/index.php/bhhan/">Bohyung Han</a>
-  (* equal contribution).
-    
-</p>
+## 핵심 결과
 
+원 논문 설정(CIFAR-100, Dirichlet α=0.3, 참여율 5%)에서 FedACG의 최종 정확도는 **58.2%**, FedAvg는 **42.2%**였습니다. FedAvg가 500라운드 걸려 도달한 정확도에 FedACG는 **156라운드**에 도달했습니다. 라운드당 통신량이 같으므로 같은 정확도까지 통신을 약 **3.2배** 적게 썼습니다.
 
-<center>
-<img src="assets/teaser.png" alt="teaser" width="1000"/>
-</center>
+![설정 A 학습 곡선](results/figures/main_curve.png)
 
-Federated learning often suffers from slow and unstable convergence due to the heterogeneous characteristics of participating client datasets.
-Such a tendency is aggravated when the client participation ratio is low since the information collected from the clients has large variations.
-To address this challenge, we propose a simple but effective federated learning framework, which improves the consistency across clients and facilitates the convergence of the server model.
-This is achieved by making the server broadcast a global model with a lookahead gradient.
-This strategy enables the proposed approach to convey the projected global update information to participants effectively without additional client memory and extra communication costs.
-We also regularize local updates by aligning each client with the overshot global model to reduce bias and improve the stability of our algorithm.
-We provide the theoretical convergence rate of our algorithm and demonstrate remarkable performance gains in terms of accuracy and communication efficiency compared to the state-of-the-art methods, especially with low client participation rates.
+## 수행 내역
 
-## 🌈 News 
-**[2024. 06. 15]** 🚀 We have added the code for the existing algorithms: FedDyn, FedLC, FedMLB, FedNTD and FedDecorr.
+### 1. 공식 코드 구동 중 직접 고친 점
+원본 코드는 Python 3.7 · PyTorch 1.11과 대용량 RAM을 전제로 합니다. 무료 Colab(T4 GPU, RAM 12.7GB, 세션 끊김)에서 돌리기 위해 세 곳을 고쳤습니다. 모든 변경은 `[colab-kit]` 주석으로 표시했고, 전체 diff는 [colab/fedacg_colab.patch](colab/fedacg_colab.patch)에 있습니다.
 
-**[2024. 06. 14]** 🛗 We now can perform FL training in parallel and have released the code for the existing algorithms: FedAvg, FedProx, FedAvgM, and FedAdam. 
+| 수정 | 파일 | 내용 | 검증 |
+|---|---|---|---|
+| 메모리 절약 | `trainers/base_trainer.py` | 클라이언트 100개가 ResNet-18을 2벌씩 들고 있으면 RAM 약 9GB가 필요하다. 순차 학습에서는 매 라운드 전역 가중치를 다시 불러오므로 모델 한 벌을 공유하게 했다 (`+share_client_model=True`). 공유 모델에서 돌려받은 가중치는 복제해 덮어쓰기를 막았다. | 원래 방식과 최종 가중치 차이 0 |
+| 이어 돌리기 | `trainers/base_trainer.py` | 원본의 재개 기능은 모델만 저장해서 FedACG의 서버 모멘텀이 사라진다. 모델, 서버 모멘텀, 난수 상태(numpy·python·torch·CUDA)를 N라운드마다 원자적으로 저장하고, 재개 시 이후 CSV 행을 정리한다 (`+resume_ckpt`, `+ckpt_freq`). | 끊었다 이은 결과 = 한 번에 돌린 결과 |
+| 기록·호환 | `trainers/base_trainer.py`, `federated_train.py`, `utils/data.py` | 라운드별 정확도·손실·학습률·시간을 CSV로 저장 (`+results_csv`), 최신 wandb 호환, 라벨만 필요할 때 이미지 변환을 건너뛰어 속도 개선 | 8개 실험 모두 완료 |
 
-**[2024. 04. 29]** ☀️ We are thrilled to present our official PyTorch implementation for FedACG.
+실제로 Colab 세션이 끊긴 FedAvg 실험 2개(`iid_p5`, `dir0.3_p10`)와 FedACG 실험 1개(`dir0.3_p10`)를 저장 지점에서 이어서 끝냈습니다. 로그는 [results/logs](results/logs)에 있습니다.
 
+### 2. 비교 실험
+| 항목 | 값 |
+|---|---|
+| 데이터 · 모델 | CIFAR-100 · ResNet-18 |
+| 클라이언트 | 100대 |
+| 로컬 학습 | 5 epoch · batch 50 · lr 0.1 · weight decay 0.001 |
+| 라운드 | 500 (원 논문 1000) · 5라운드마다 평가 |
+| 하이퍼파라미터 | 공식 README 명령어 그대로 (FedACG: λ=0.85, β=0.001, lr decay 0.995 / FedAvg: lr decay 0.998) |
+| 환경 | Google Colab T4 · seed 0 · 설정당 1회 실행 |
+| 실행 시간 | 실험당 약 2.3~2.7시간 (참여율 5%), 약 4.8~5.2시간 (10%) |
 
-## 🏃 Running
+| 설정 | 데이터 분포 | 참여율 |
+|---|---|---|
+| A (원 논문) | Dirichlet α=0.3 | 5% |
+| B | Dirichlet α=0.6 | 5% |
+| C | IID | 5% |
+| D | Dirichlet α=0.3 | 10% |
 
-   ### Dependencies
-   We tested the codes in the following environments but other versions may also be compatible
-   
-   - CUDA 11.3
-   - Python 3.7
-   - PyTorch 1.11.0
-   - Torchvision 0.12.0
-   - [hydra-core](https://hydra.cc/) 1.3.2
-   ~~~
-   conda env create -f FedACG_environment.yaml -n FedACG
-   conda activate fedACG
-   ~~~
-   
-   ### Datasets
-   
-   1. Download three generic object recognition datasets:
-      
-      * [CIFAR-10/100](https://pytorch.org/vision/stable/datasets.html)
-      * [Tiny-ImageNet](https://www.kaggle.com/c/tiny-imagenet)
-   
-   2. Extract the tgz or zip file into `./data/`
+## 결과
 
-### Client data generation
+### 원 논문 재현 (500라운드 정확도, %)
+| 설정 | FedAvg 원 논문 | FedAvg 재현 | FedACG 원 논문 | FedACG 재현 |
+|---|---|---|---|---|
+| A · α=0.3 · 5% | 41.88 | 42.22 | 55.79 | 57.78 |
+| B · α=0.6 · 5% | 43.91 | 42.51 | 58.82 | 57.84 |
+| C · IID · 5% | 43.60 | 44.83 | 58.23 | 58.15 |
 
-- We have provided {i.i.d, dir0.3, dir0.6} data splits for {100, 500} clients in the `./client_data/` directory.
-- You can simulate diverse non-i.i.d. FL settings by adjusting the total number of total clients (`trainer.num_clients`), the degree of data heterogeneity (`split.alpha`), and the participation rates (`trainer.participation_rate`).
-   
-   
-### FedACG training
-   
-   **CIFAR-100, 100 clients, Dirichlet (0.3) split, 5% participation:**
-   ~~~
-   CUDA_VISIBLE_DEVICES=0 python federated_train.py server=FedACG client=ACG exp_name=FedACG dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True trainer.local_lr_decay=0.995 
-   ~~~
+원 논문 수치: CVPR 2024 Table 1(a) (설정 A), arXiv v2 Table 8·9 (설정 B·C, 해당 버전에서는 방법 이름이 FedAGM). 재현 값은 500라운드 시점 1회 측정입니다.
 
-   **CIFAR-100, 500 clients, Dirichlet (0.3) split, 2% participation:**
-   ~~~
-   CUDA_VISIBLE_DEVICES=0 python federated_train.py server=FedACG client=ACG exp_name=FedACG dataset=cifar100 trainer.num_clients=500 split.alpha=0.3 trainer.participation_rate=0.02 batch_size=10 wandb=True trainer.local_lr_decay=0.995 
-   ~~~
+### FedAvg 대비 (최종 정확도 = 마지막 평가 3회 평균)
+| 설정 | FedAvg | FedACG | 차이 (%p) | FedAvg 최종 정확도에 도달한 라운드 (FedAvg → FedACG) | 라운드 절감 |
+|---|---|---|---|---|---|
+| A · α=0.3 · 5% | 42.2 | 58.2 | +16.0 | 500 → 156 | 3.2× |
+| B · α=0.6 · 5% | 42.7 | 57.3 | +14.6 | 491 → 171 | 2.9× |
+| C · IID · 5% | 44.9 | 57.9 | +13.0 | 491 → 176 | 2.8× |
+| D · α=0.3 · 10% | 44.8 | 58.0 | +13.2 | 496 → 146 | 3.4× |
 
-   **Tiny-ImageNet, 100 clients, Dirichlet (0.3) split, 5% participation:**
-   ~~~
-   CUDA_VISIBLE_DEVICES=0 python federated_train.py server=FedACG client=ACG exp_name=FedACG dataset=tinyimagenet trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=100 wandb=True
-   ~~~
+![4개 설정 학습 곡선](results/figures/accuracy_curves.png)
 
-   **Tiny-ImageNet, 500 clients, Dirichlet (0.3) split, 2% participation:**
-   ~~~
-   CUDA_VISIBLE_DEVICES=0 python federated_train.py server=FedACG client=ACG exp_name=FedACG dataset=tinyimagenet trainer.num_clients=500 split.alpha=0.3 trainer.participation_rate=0.02 batch_size=20 wandb=True
-   ~~~
-   
-   ### Parallel training
-   
-   We use multiprocessing in Pytorch. To train 5 clients for each training round with 3 GPUs:
-   
-   **CIFAR-100, 100 clients, Dirichlet (0.3) split, 5% participation:**
-   ~~~
-   CUDA_VISIBLE_DEVICES=0,1,2 python federated_train.py multiprocessing=True main_gpu=0 server=FedACG client=ACG exp_name=FedACG dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 wandb=True trainer.local_lr_decay=0.995
-   ~~~
+**해석**
+- 데이터 이질성이 클수록 격차가 컸다: IID +13.0 → α=0.6 +14.6 → α=0.3 +16.0 %p
+- 참여율이 낮을수록 격차가 컸다: 10% +13.2 → 5% +16.0 %p (논문 주장과 같은 방향)
+- FedACG는 설정에 덜 흔들렸다: 최종 정확도 범위 FedACG 57.3~58.2%, FedAvg 42.2~44.9%
 
+### 한계
+- 설정당 1회 실행이라 1%p 안팎의 차이는 우연일 수 있다.
+- 500라운드로 원 논문의 절반이다.
+- 공식 명령어를 따르다 보니 학습률 감쇠율이 방법마다 다르다 (FedACG 0.995, FedAvg 0.998). 정확도 차이에 이 영향이 일부 섞였을 수 있다.
+- 설정 A에서 FedACG가 원 논문보다 약 2%p 높게 나온 원인은 확인하지 못했다 (라이브러리 버전, GPU, cuDNN benchmark 설정 차이 가능).
 
-### Other methods training
+## 실행 방법
 
-[//]: # (   We also provide code to run FedAvg, FedProx, FedAdam, FedAvgM, FedDyn, FedDecorr, FedLC, FedNTD, FedMLB algorithms.)
-   We also provide code to run FedAvg, FedProx, FedAdam, FedAvgM, FedDyn, FedLC, FedMLB, FedNTD, FedDecorr algorithms. <br>
+### Google Colab (권장)
+1. [colab/FedACG_vs_FedAvg_Colab.ipynb](colab/FedACG_vs_FedAvg_Colab.ipynb)를 Colab에서 연다.
+2. 런타임 → 런타임 유형 변경 → **T4 GPU**
+3. ① 설정 셀에서 `RUN_ID`(1~8)를 고르고 **모두 실행**. 결과는 Google Drive `FedACG_results/`에 저장된다.
+4. 세션이 끊기면 다시 **모두 실행** → 마지막 체크포인트부터 이어서 돌아간다.
+5. 맨 아래 **B. 결과 분석** 셀이 그래프와 표를 만든다.
 
-   **CIFAR-100, 100 clients, Dirichlet (0.3) split, 5% participation:**
+노트북은 원본 저장소를 받아 [colab/fedacg_colab.patch](colab/fedacg_colab.patch)를 적용하므로, 이 저장소 없이도 노트북 파일 하나로 실행된다.
 
- - **FedAvg** -- [Communication-Efficient Learning of Deep Networks from Decentralized Data](https://arxiv.org/abs/1602.05629), in *AISTATS*, 2017.
-    ~~~
-    python federated_train.py client=base server=base exp_name=FedAvg dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True 
-    ~~~
- - **FedProx** -- [Federated Optimization in Heterogeneous Networks](https://arxiv.org/abs/1602.05629), in *MLSys*, 2020.
-    ~~~
-    python federated_train.py client=Prox server=base exp_name=FedProx dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True
-    ~~~
- - **FedAdam** -- [Adaptive Federated Optimization](https://arxiv.org/pdf/2003.00295), in *ICLR*, 2021.
-    ~~~
-    python federated_train.py client=base server=FedAdam exp_name=FedAdam dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True trainer.global_lr=0.01
-    ~~~
- - **FedAvgM** -- [Measuring the Effects of Non-Identical Data Distribution for Federated Visual Classification](https://arxiv.org/abs/1602.05629), in *ArXiv*, 2019.
-    ~~~
-    python federated_train.py client=base server=FedAvgM exp_name=FedAvgM dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True
-    ~~~
+### 직접 실행 (GPU 서버)
+```bash
+pip install torch torchvision hydra-core==1.3.2 hydra-colorlog coloredlogs omegaconf torchinfo torchmetrics tabulate wandb
 
- - **FedDyn** -- [Federated Learning Based on Dynamic Regularization](https://openreview.net/forum?id=B7v4QMR6Z9w), in *ICLR*, 2021.
-    ~~~
-    python federated_train.py client=Dyn server=FedDyn exp_name=FedDyn dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True 
-    ~~~
+# 설정 A · FedACG
+python federated_train.py server=FedACG client=ACG exp_name=FedACG dataset=cifar100 \
+  trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 \
+  trainer.local_lr_decay=0.995 trainer.global_rounds=500 eval.freq=5 wandb=False \
+  +share_client_model=True +results_csv=results/FedACG__dir0.3_p5.csv \
+  +resume_ckpt=ckpt/FedACG__dir0.3_p5.pt +ckpt_freq=10
 
-- **FedLC** -- [Federated Learning with Label Distribution Skew via Logits Calibration](https://arxiv.org/abs/2209.00189), in *ICML*, 2022.
-    ~~~
-    python federated_train.py client=LC server=base exp_name=FedLC dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True 
-    ~~~
+# 설정 A · FedAvg
+python federated_train.py server=base client=base exp_name=FedAvg dataset=cifar100 \
+  trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 \
+  trainer.global_rounds=500 eval.freq=5 wandb=False \
+  +share_client_model=True +results_csv=results/FedAvg__dir0.3_p5.csv \
+  +resume_ckpt=ckpt/FedAvg__dir0.3_p5.pt +ckpt_freq=10
 
-- **FedMLB** -- [Multi-Level Branched Regularization for Federated Learning](https://arxiv.org/abs/2207.06936), in, *ICML*, 2022.
-    ~~~
-    python federated_train.py client=MLB server=base exp_name=FedMLB dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True model=resnet18_MLB
-    ~~~
-
-- **FedNTD** -- [Preservation of the Global Knowledge by Not-True Distillation in Federated Learning](https://arxiv.org/abs/2106.03097), in *NeurIPS*, 2022.
-    ~~~
-    python federated_train.py client=NTD server=base exp_name=FedNTD dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True 
-    ~~~
-
-- **FedDecorr** -- [Towards Understanding and Mitigating Dimensional Collapse in Heterogeneous Federated Learning](https://arxiv.org/abs/2210.00226), in *ICLR*, 2023.
-    ~~~
-    python federated_train.py client=Decorr server=base exp_name=FedDecorr dataset=cifar100 trainer.num_clients=100 split.alpha=0.3 trainer.participation_rate=0.05 batch_size=50 wandb=True 
-    ~~~
- 
-
-## 📝 Citation 
-
-If you use this code in a publication, please cite our paper.
-
+# 결과 분석
+python analysis/analyze_results.py results
 ```
-@inproceedings{kim2024communication,
-  author = {Kim, Geeho and Kim, Jinkyu and Han, Bohyung},
-  title = {Communication-Efficient Federated Learning with Accelerated Client Gradient},
-  booktitle = {CVPR},
-  year = {2024},
- }
- ```
+설정 B·C·D는 `split.alpha=0.6`, `split.mode=iid`, `trainer.participation_rate=0.1`로 바꾼다.
 
+## 폴더 구조
+```
+├── README.md                  이 문서
+├── README_original.md         원본 저장소 README
+├── federated_train.py         [수정] wandb 호환
+├── trainers/base_trainer.py   [수정] 메모리 절약 · 이어 돌리기 · CSV 기록
+├── utils/data.py              [수정] 라벨 읽기 속도 개선
+├── colab/                     Colab 노트북 · 수정 patch
+├── analysis/                  결과 분석 · 그래프 스크립트
+└── results/                   8개 실험 CSV · 로그 · 그래프 · 요약 표
+```
+
+## 참고문헌
+- G. Kim, J. Kim, B. Han. Communication-Efficient Federated Learning with Accelerated Client Gradient. CVPR 2024.
+- J. Chen, H. Yan, Z. Liu, M. Zhang, H. Xiong, S. Yu. When Federated Learning Meets Privacy-Preserving Computation. ACM Computing Surveys 56(12), 2024.
+- B. McMahan et al. Communication-Efficient Learning of Deep Networks from Decentralized Data. AISTATS 2017.

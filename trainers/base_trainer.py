@@ -71,7 +71,17 @@ class Trainer():
         self.local_lr_decay = trainer_args.local_lr_decay
 
 
-        self.clients: List[Client] = [client_type(self.args, client_index=c, model=copy.deepcopy(self.model)) for c in range(self.args.trainer.num_clients)]
+        if self.args.get('share_client_model', False) and not self.args.multiprocessing:
+            # [colab-kit] 클라이언트 100개가 ResNet-18을 각각 2벌씩 들고 있으면 RAM 약 9GB가 필요하다.
+            # 순차 학습에서는 매 라운드 setup()이 전역 가중치를 다시 불러오므로 모델 한 벌을 공유해도 결과가 같다.
+            template = client_type(self.args, client_index=0, model=copy.deepcopy(self.model))
+            self.clients: List[Client] = []
+            for c in range(self.args.trainer.num_clients):
+                cl = copy.copy(template)
+                cl.client_index = c
+                self.clients.append(cl)
+        else:
+            self.clients: List[Client] = [client_type(self.args, client_index=c, model=copy.deepcopy(self.model)) for c in range(self.args.trainer.num_clients)]
         self.server = server
         if self.args.server.momentum > 0 or self.args.client.get('Dyn'):
             self.server.set_momentum(self.model)
@@ -96,6 +106,12 @@ class Trainer():
         self.start_round = 0
         if self.args.get('load_model_path'):
             self.load_model()
+
+        # [colab-kit] 세션이 끊겨도 이어 돌리기 (모델 + 서버 모멘텀 + 난수 상태)
+        self.round_ckpt_path = Path(self.args.resume_ckpt) if self.args.get('resume_ckpt') else None
+        self.results_csv = Path(self.args.results_csv) if self.args.get('results_csv') else None
+        self._resume_if_possible()
+        self._train_start_time = time.time()
 
         if self.args.client.get('Dyn'):
             local_g = copy.deepcopy(self.model.state_dict())
@@ -135,6 +151,7 @@ class Trainer():
             client.setup(**setup_inputs)
             # Local Training
             local_model, local_loss_dict = client.local_train(global_epoch=task['global_epoch'])
+            local_model = {k: v.detach().clone() for k, v in local_model.items()}  # [colab-kit]
             result_queue.put((local_model, local_loss_dict))
             if not self.args.multiprocessing:
                 break
@@ -157,6 +174,7 @@ class Trainer():
 
 
         for epoch in range(self.start_round, self.global_rounds):
+            round_start = time.time()  # [colab-kit]
 
             self.lr_update(epoch=epoch)
 
@@ -241,8 +259,19 @@ class Trainer():
             wandb_dict['lr'] = self.lr
             
             model_device = next(self.model.parameters()).device
-            if self.args.eval.freq > 0 and epoch % self.args.eval.freq == 0:
-                self.evaluate(epoch=epoch, local_datasets=local_datasets)
+            is_last = (epoch + 1 == self.global_rounds)
+            if self.args.eval.freq > 0 and (epoch % self.args.eval.freq == 0 or is_last):
+                eval_results = self.evaluate(epoch=epoch, local_datasets=local_datasets)
+                # [colab-kit] 라운드별 결과를 CSV로 남긴다 (round = 완료한 라운드 수)
+                self._append_csv(epoch + 1, eval_results["acc"], wandb_dict, time.time() - round_start)
+
+            # [colab-kit] 주기적으로 이어 돌리기용 체크포인트 저장
+            ckpt_freq = self.args.get('ckpt_freq', 0)
+            if self.round_ckpt_path is not None and ckpt_freq > 0 and ((epoch + 1) % ckpt_freq == 0 or is_last):
+                self._save_round_ckpt(epoch)
+            if self.args.get('debug_stop_round') and epoch + 1 >= self.args.debug_stop_round:
+                logger.warning(f"debug_stop_round={self.args.debug_stop_round}: 강제 중단(재개 테스트용)")
+                return
 
             if (self.args.save_freq > 0 and (epoch + 1) % self.args.save_freq == 0) or (epoch + 1 == self.args.trainer.global_rounds):
                 self.save_model(epoch=epoch)
@@ -256,6 +285,95 @@ class Trainer():
             terminate_processes(task_queues, processes)
 
         return
+
+    # ------------------------------------------------------------------ [colab-kit]
+    def _rng_state(self):
+        import random as _random
+        state = {
+            "numpy": np.random.get_state(),
+            "python": _random.getstate(),
+            "torch": torch.get_rng_state(),
+        }
+        if torch.cuda.is_available():
+            state["cuda"] = torch.cuda.get_rng_state_all()
+        return state
+
+    def _set_rng_state(self, state):
+        import random as _random
+        np.random.set_state(state["numpy"])
+        _random.setstate(state["python"])
+        torch.set_rng_state(state["torch"])
+        if torch.cuda.is_available() and "cuda" in state:
+            try:
+                torch.cuda.set_rng_state_all(state["cuda"])
+            except Exception as e:  # GPU 종류가 바뀐 경우 등
+                logger.warning(f"CUDA RNG 상태 복원 실패(무시): {e}")
+
+    def _save_round_ckpt(self, epoch: int) -> None:
+        ckpt = {
+            "epoch": epoch,
+            "model_state_dict": self.model.state_dict(),
+            "server_momentum": getattr(self.server, "global_momentum", None),
+            "server_delta": getattr(self.server, "global_delta", None),
+            "rng": self._rng_state(),
+            "elapsed": time.time() - self._train_start_time + getattr(self, "_elapsed_before", 0.0),
+        }
+        self.round_ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.round_ckpt_path.with_suffix(".tmp")
+        torch.save(ckpt, tmp)
+        os.replace(tmp, self.round_ckpt_path)  # 저장 도중 끊겨도 이전 체크포인트가 깨지지 않게
+        logger.warning(f"[ckpt] round {epoch + 1} 저장 → {self.round_ckpt_path}")
+
+    def _resume_if_possible(self) -> None:
+        self._elapsed_before = 0.0
+        if self.round_ckpt_path is None or not self.round_ckpt_path.exists():
+            return
+        ckpt = torch.load(self.round_ckpt_path, map_location="cpu", weights_only=False)
+        self.model.load_state_dict(ckpt["model_state_dict"])
+        if ckpt.get("server_momentum") is not None and hasattr(self.server, "global_momentum"):
+            self.server.global_momentum = ckpt["server_momentum"]
+            self.server.global_delta = ckpt["server_delta"]
+        self._set_rng_state(ckpt["rng"])
+        self._elapsed_before = ckpt.get("elapsed", 0.0)
+        self.start_round = ckpt["epoch"] + 1
+        # 체크포인트 이후에 기록된 CSV 행은 다시 계산되므로 지운다
+        if self.results_csv is not None and self.results_csv.exists():
+            import csv
+            with open(self.results_csv) as f:
+                rows = list(csv.DictReader(f))
+            keep = [r for r in rows if int(r["round"]) <= self.start_round]
+            if rows:
+                with open(self.results_csv, "w", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+                    w.writeheader()
+                    w.writerows(keep)
+        logger.warning(f"[resume] {self.round_ckpt_path} 에서 이어서 시작: round {self.start_round + 1}부터")
+
+    def _append_csv(self, round_num: int, acc: float, log_dict: Dict, round_time: float) -> None:
+        if self.results_csv is None:
+            return
+        import csv
+        loss_vals = [v for k, v in log_dict.items() if k.startswith("loss")]
+        row = {
+            "round": round_num,
+            "test_acc": round(float(acc), 4),
+            "train_loss": round(float(loss_vals[0]), 5) if loss_vals else "",
+            "lr": round(float(self.lr), 6),
+            "round_time_s": round(round_time, 2),
+            "elapsed_s": round(time.time() - self._train_start_time + self._elapsed_before, 1),
+        }
+        self.results_csv.parent.mkdir(parents=True, exist_ok=True)
+        new_file = not self.results_csv.exists()
+        with open(self.results_csv, "a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(row.keys()))
+            if new_file:
+                w.writeheader()
+            w.writerow(row)
+        done = round_num - self.start_round
+        remain = self.global_rounds - round_num
+        if done > 0:
+            eta_h = (time.time() - self._train_start_time) / max(done, 1) * remain / 3600
+            print(f"[progress] round {round_num}/{self.global_rounds} | acc {acc:.2f}% | 남은 예상 {eta_h:.1f}시간", flush=True)
 
     def lr_update(self, epoch: int) -> None:
         self.lr = self.args.trainer.local_lr * (self.local_lr_decay) ** (epoch)

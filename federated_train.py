@@ -23,7 +23,10 @@ logger = logging.getLogger(__name__)
 # coloredlogs.install(fmt='%(asctime)s %(name)s[%(process)d] %(levelname)s %(message)s')
 coloredlogs.install(level='INFO', fmt='%(asctime)s %(name)s[%(process)d] %(message)s', datefmt='%m-%d %H:%M:%S')
 
-wandb.require("service")
+try:
+    wandb.require("service")  # 최신 wandb에서는 없어진 옵션
+except Exception:
+    pass
 
 @hydra.main(version_base=None, config_path="configs", config_name="config")
 def main(args : DictConfig) -> None:
