@@ -49,7 +49,7 @@ def final_acc(df: pd.DataFrame) -> float:
 
 def load_wifi(wifi_dir: Path) -> dict:
     sets = {}
-    for name, f in zip("AB", sorted(wifi_dir.glob("wifi_run_*.csv"))):
+    for name, f in zip("ABCDEFGH", sorted(wifi_dir.glob("wifi_run_*.csv"))):
         sets[name] = (f.name, pd.read_csv(f))
     return sets
 

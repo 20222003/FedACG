@@ -145,6 +145,18 @@ python analysis/analyze_results.py results
 ### Wi-Fi 실측과 논문 수치 재현
 **측정 환경**: PC(서버, 게이트웨이 역할)와 노트북(가상 클라이언트)을 같은 Wi-Fi에 연결. 클라이언트당 방향별 페이로드 45,000,000 B(0으로 채운 바이트열), 조건(5개·10개)을 한 쌍으로 세트당 3회, 실행 순서 5·10 → 10·5 → 5·10.
 
+**측정 방법** (Python 3.8 이상, 표준 라이브러리만 사용)
+```bash
+# 1) PC: 서버 실행 (방화벽에서 8000번 포트 허용)
+python wifi/server.py --host 0.0.0.0 --port 8000 --payload 45000000
+
+# 2) 노트북: PC의 IP로 측정 (5·10 → 10·5 → 5·10, 결과 CSV 저장)
+python wifi/client.py --server <PC_IP>:8000 --payload 45000000 --out wifi/wifi_run_04.csv
+```
+- `server.py`: `GET /model`로 클라이언트당 페이로드를 내려보내고, `POST /update`로 같은 크기의 본문을 끝까지 받은 뒤 응답한다.
+- `client.py`: 가상 클라이언트 k개를 스레드로 만들어 각자 HTTP/1.1 연결을 연 뒤, 장벽에서 동기화해 동시에 다운로드 → 업로드를 수행한다. 작업 제출 직전부터 모든 클라이언트의 업로드 완료 응답까지를 단조 시계로 잰다.
+- 논문의 세트 A·B는 위 절차로 측정한 결과이다. 새로 측정한 CSV를 `wifi/`에 `wifi_run_*.csv` 이름으로 두면 `paper_comm_time.py`가 세트 C, D…로 함께 계산한다.
+
 **측정 결과 형식** ([wifi/wifi_run_02.csv](wifi/wifi_run_02.csv) = 세트 A, [wifi/wifi_run_03.csv](wifi/wifi_run_03.csv) = 세트 B)
 
 | 열 | 의미 |
@@ -173,7 +185,7 @@ python analysis/paper_comm_time.py results wifi
 ├── analysis/
 │   ├── analyze_results.py     FedAvg vs FedACG 비교 그래프 · 요약 표
 │   └── paper_comm_time.py     [추가] 논문 수치 재현 (목표 도달 라운드 · 누적 통신 시간 · τ 손익분기)
-├── wifi/                      [추가] Wi-Fi 실측 결과 (세트 A·B)
+├── wifi/                      [추가] Wi-Fi 측정 서버·클라이언트 스크립트, 실측 결과 (세트 A·B)
 └── results/                   8개 실험 CSV · 로그 · 그래프 · 요약 표
     └── paper/                 [추가] 논문 수치 · Wi-Fi 그림
 ```
